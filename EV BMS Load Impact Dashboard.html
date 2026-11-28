@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EV BMS Load Impact Dashboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>
+:root{--bg:#eef2f4;--surf:#fff;--ink:#12303a;--mute:#5d737b;--line:#d3dde1;--ok:#1f8a5b;--mid:#c58a10;--bad:#c4412b;--acc:#1b6f8a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1b20;--surf:#15272e;--ink:#e3eef1;--mute:#8fa8b0;--line:#27414a;--ok:#4cc28d;--mid:#e0ab3a;--bad:#ef7a64;--acc:#5bb6d3;color-scheme:dark}}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:clamp(26px,5vw,40px);line-height:1.1;margin:0 0 6px;font-weight:800;letter-spacing:-.02em}
+p.sub{margin:0 0 20px;color:var(--mute);max-width:60ch}
+.ctl{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:20px}
+.seg{display:inline-flex;border:1.5px solid var(--ink);border-radius:999px;overflow:hidden}
+.seg button{font:inherit;font-weight:600;padding:10px 20px;border:0;background:transparent;color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+label.pw{display:flex;gap:10px;align-items:center;color:var(--mute)}
+input[type=range]{width:200px;accent-color:var(--acc)}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.p{background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:18px}
+.p h2{font-size:15px;margin:0 0 10px;font-weight:600;color:var(--mute)}
+.score{font-size:76px;font-weight:800;line-height:1;letter-spacing:-.03em}
+.band{font-weight:600;margin-top:4px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:6px 12px;margin:0}
+.kv dt{color:var(--mute)}.kv dd{margin:0;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+svg{width:100%;height:auto;display:block}
+.ax{stroke:var(--line);stroke-width:1}.lim{stroke:var(--bad);stroke-dasharray:4 3;stroke-width:1}
+.tx{fill:var(--mute);font-size:11px}
+.trip{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:14px;border:1.5px solid currentColor}
+.wide{grid-column:1/-1}
+code{background:var(--bg);padding:1px 6px;border-radius:4px}
+.file{margin-top:24px;color:var(--mute);font-size:14px}
+</style></head><body><main>
+<h1>Same pack, two driving styles</h1>
+<p class="sub">48 V (13S) 100 Ah Li-ion pack simulated for 1 hour from 60% charge at 30 °C. Switch the load and watch heat, ageing and carbon change.</p>
+
+<div class="ctl">
+  <div class="seg" role="group" aria-label="Load profile">
+    <button id="bG" aria-pressed="true">Gentle · 1000 W</button>
+    <button id="bA" aria-pressed="false">Aggressive · 4800 W</button>
+  </div>
+  <label class="pw">Custom load <input id="pw" type="range" min="500" max="4800" step="100" value="1000"><b id="pwv">1000 W</b></label>
+</div>
+
+<div class="grid">
+  <section class="p"><h2>Eco-driving score</h2><div class="score" id="score">–</div><div class="band" id="band"></div><div style="margin-top:10px"><span class="trip" id="trip"></span></div></section>
+  <section class="p"><h2>Electrical and thermal</h2><dl class="kv" id="kv1"></dl></section>
+  <section class="p"><h2>Environment</h2><dl class="kv" id="kv2"></dl></section>
+  <section class="p"><h2>Pack temperature (°C)</h2><div id="cT"></div></section>
+  <section class="p"><h2>State of charge (%)</h2><div id="cS"></div></section>
+  <section class="p"><h2>Terminal voltage (V)</h2><div id="cV"></div></section>
+  <section class="p wide"><h2>Second-life readiness</h2><div id="sl"></div></section>
+</div>
+
+<p class="file">Using <b id="src">built-in JS model</b>. Export from MATLAB with <code>bms_sim.m</code>, then load <code>simulink_bms.json</code>: <input type="file" id="f" accept=".json"></p>
+</main>
+<script>
+const P={Ns:13,Cn:100,R0:.02,Vmin:40,Imax:100,Tmax:45,Rth:.3,Cth:2e4,EFCeol:1500,EFCO2:.675,Tamb:30,SoC0:.6,SoCmin:.05,N:3600};
+let ext=null,load=1000;
+
+function sim(Pl){ // same equations as bms_sim.m
+  const kf=.2/(P.EFCeol*P.Cn*3600),r={t:[],V:[],I:[],T:[],SoC:[],SoH:[]};
+  let T=P.Tamb,S=P.SoC0,H=1,Ed=0,El=0,trip="none",I0=0,Q0=0,n=0;
+  for(let i=0;i<P.N;i++){
+    const Voc=P.Ns*(3.3+.65*S),I=Math.min(Pl/Voc,P.Imax),V=Voc-I*P.R0,Q=I*I*P.R0;
+    if(V<P.Vmin){trip="under-voltage";break}if(T>P.Tmax){trip="over-temperature";break}if(S<=P.SoCmin){trip="low-SoC";break}
+    if(i%10==0){r.t.push(i);r.V.push(V);r.I.push(I);r.T.push(T);r.SoC.push(100*S);r.SoH.push(100*H)}
+    Ed+=V*I/3.6e6;El+=Q/3.6e6;I0+=I;Q0+=Q;n++;
+    T+=(Q-(T-P.Tamb)/P.Rth)/P.Cth;S-=I/(3600*P.Cn*H);H-=kf*I*Math.exp(.03*(T-25));
+  }
+  return fin(r,{I_avg:I0/n,sag:I0/n*P.R0,heat_avg:Q0/n,T_end:T,SoC_end:S,SoH_end:H,trip,t_end:n,E_kWh:Ed,Eloss_kWh:El,SoC0:P.SoC0});
+}
+function fin(r,s){const Ed=Math.max(s.E_kWh,1e-9);
+  s.soc_drop_per_kWh=100*(P.SoC0-s.SoC_end)/Ed;s.fade_per_kWh=100*(1-s.SoH_end)/Ed;
+  const h=Math.min(s.Eloss_kWh/Ed/.1,1),o=Math.min(Math.max(s.T_end-P.Tamb,0)/15,1),f=Math.min(s.fade_per_kWh/(3*.2/(P.EFCeol*4.8)*100),1);
+  s.score=Math.round(100*(1-.4*h-.3*o-.3*f));
+  const km=Ed*6;s.co2_ev=(Ed+s.Eloss_kWh)*P.EFCO2;s.co2_ice=km/15*2.31;s.co2_avoided=s.co2_ice-s.co2_ev;s.fuel_saved_L=km/15;
+  s.efc_to_80=.2/(s.fade_per_kWh/100*4.8);s.second_life=s.SoH_end<=.8;r.summary=s;return r}
+
+function get(){ // prefer JSON exported from MATLAB when the load matches
+  const m=ext&&ext.profiles.find(p=>p.Pload===load);
+  if(m){m.summary.SoC0=P.SoC0;return m}
+  return sim(load)}
+
+function chart(el,xs,ys,lim,lo,hi,unit){
+  const W=320,H=150,l=34,b=20,x=v=>l+(v/3600)*(W-l-6),y=v=>H-b-(Math.min(Math.max(v,lo),hi)-lo)/(hi-lo)*(H-b-8);
+  const pts=xs.map((v,i)=>x(v).toFixed(1)+","+y(ys[i]).toFixed(1)).join(" ");
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${unit} over one hour">
+  <line class="ax" x1="${l}" y1="${H-b}" x2="${W-6}" y2="${H-b}"/><line class="ax" x1="${l}" y1="8" x2="${l}" y2="${H-b}"/>
+  <text class="tx" x="${l-4}" y="${y(hi)+4}" text-anchor="end">${hi}</text><text class="tx" x="${l-4}" y="${y(lo)}" text-anchor="end">${lo}</text>
+  <text class="tx" x="${l}" y="${H-4}">0</text><text class="tx" x="${W-6}" y="${H-4}" text-anchor="end">60 min</text>
+  ${lim!=null?`<line class="lim" x1="${l}" x2="${W-6}" y1="${y(lim)}" y2="${y(lim)}"/><text class="tx" x="${W-8}" y="${y(lim)-3}" text-anchor="end" fill="var(--bad)">limit ${lim}</text>`:""}
+  <polyline fill="none" stroke="var(--acc)" stroke-width="2.5" points="${pts}"/></svg>`}
+
+function rows(dl,a){dl.innerHTML=a.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("")}
+const $=id=>document.getElementById(id);
+
+function render(){
+  const r=get(),s=r.summary,c=s.score>=80?"var(--ok)":s.score>=50?"var(--mid)":"var(--bad)";
+  $("score").textContent=s.score;$("score").style.color=c;
+  $("band").textContent=s.score>=80?"Eco":s.score>=50?"Moderate":"Aggressive";$("band").style.color=c;
+  const tr=$("trip");tr.textContent=s.trip==="none"?"No BMS trip in 1 h":"BMS trip: "+s.trip+" at "+Math.round(s.t_end/60)+" min";
+  tr.style.color=s.trip==="none"?"var(--ok)":"var(--bad)";
+  rows($("kv1"),[["Current",s.I_avg.toFixed(1)+" A ("+(s.I_avg/P.Cn).toFixed(2)+"C)"],["Voltage sag (I·R0)",s.sag.toFixed(2)+" V"],
+    ["Resistive heat (I²·R0)",s.heat_avg.toFixed(1)+" W"],["End temperature",s.T_end.toFixed(1)+" °C"],
+    ["SoC drop per kWh",s.soc_drop_per_kWh.toFixed(1)+" %/kWh"],["Energy delivered",s.E_kWh.toFixed(2)+" kWh"],
+    ["SoH fade per kWh",s.fade_per_kWh.toFixed(4)+" %/kWh"]]);
+  rows($("kv2"),[["Grid CO₂ (EV, @0.675 kg/kWh)",s.co2_ev.toFixed(2)+" kg"],["Petrol car, same distance",s.co2_ice.toFixed(2)+" kg"],
+    ["CO₂ avoided",s.co2_avoided.toFixed(2)+" kg"],["Petrol displaced",s.fuel_saved_L.toFixed(2)+" L"],
+    ["Cycles to 80% SoH",isFinite(s.efc_to_80)?Math.round(s.efc_to_80):"–"]]);
+  chart($("cT"),r.t,r.T,P.Tmax,25,60,"Temperature");chart($("cS"),r.t,r.SoC,P.SoCmin*100,0,100,"State of charge");
+  chart($("cV"),r.t,r.V,P.Vmin,38,52,"Voltage");
+  const h=s.SoH_end*100,st=h<=75?"Retire to stationary storage now":h<=80?"Second-life ready: repurpose for solar storage":"Still in EV service";
+  $("sl").innerHTML=`<b>${st}.</b> Pack SoH after this hour: ${h.toFixed(3)}%. Packs between 75% and 80% SoH can move to stationary solar storage instead of becoming e-waste.`;
+}
+function setLoad(v){load=v;$("pw").value=v;$("pwv").textContent=v+" W";
+  $("bG").setAttribute("aria-pressed",v===1000);$("bA").setAttribute("aria-pressed",v===4800);render()}
+$("bG").onclick=()=>setLoad(1000);$("bA").onclick=()=>setLoad(4800);
+$("pw").oninput=e=>setLoad(+e.target.value);
+$("f").onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{try{ext=JSON.parse(t);$("src").textContent="simulink_bms.json";render()}catch(x){$("src").textContent="built-in JS model (JSON could not be read)"}})};
+render();
+</script></body></html>
